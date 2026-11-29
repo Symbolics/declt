@@ -57,6 +57,44 @@ See `source-by-name' for the meaning of positions."
 	      (ccl:source-note-start-pos
 	       (ccl::source-note-toplevel-note source))))))
 
+;; #### NOTE: there are two situations in which we need to read the toplevel
+;; forms of a Lisp file: finding their positions and finding the packages they
+;; define. Symbols are then read into a temporary package, so that we don't
+;; pollute the ones that we are looking at. This means that IN-PACKAGE forms
+;; are not obeyed, but we still need to know about them in order to resolve an
+;; unqualified readtable name.
+(defun scanning-readtable (&optional readtable)
+  "Return a copy of READTABLE (the standard one by default) for scanning files.
+In this copy, #. is inert (its form is read but not evaluated)."
+  (let ((readtable (copy-readtable readtable)))
+    (set-dispatch-macro-character #\# #\.
+      (lambda (stream subchar arg)
+	(declare (ignore subchar arg))
+	(read stream t nil t)
+	nil)
+      readtable)
+    readtable))
+
+(defun scan-toplevel-form (form package)
+  "Scan toplevel FORM for changes to the current package or readtable.
+PACKAGE is the package current before FORM. Return the one current after it.
+If FORM is an IN-READTABLE one, set *READTABLE* accordingly."
+  (flet ((formp (name)
+	   (and (consp form)
+		(symbolp (car form))
+		(string= (symbol-name (car form)) name))))
+    (cond ((formp "IN-PACKAGE")
+	   (or (find-package (second form)) package))
+	  ((formp "IN-READTABLE")
+	   (let ((name (second form)) (foundp t))
+	     (when (eq (symbol-package name) *package*)
+	       (multiple-value-setq (name foundp)
+		 (find-symbol (symbol-name name) package)))
+	     (when-let (readtable (and foundp (find-readtable name)))
+	       (setq *readtable* (scanning-readtable readtable))))
+	   package)
+	  (t package))))
+
 ;; #### NOTE: SBCL doesn't reliably give the position of a definition. Some
 ;; sources have a character offset (actually, a byte offset), but it points to
 ;; the end of the previous form, and the others have none. However, all of
@@ -94,28 +132,24 @@ Return the position of the next form."
 		   (file-position stream position)
 		   (return position)))))
 
-;; #### WARNING: forms are read with the standard readtable, except that #. is
-;; inert (its form is read but not evaluated). Symbols are read into a
-;; temporary package, so that we don't pollute the ones that we are looking
-;; at. Reading stops at the first error, in which case the positions found so
-;; far are returned.
+;; #### WARNING: forms are read with the standard readtable, unless the file
+;; contains IN-READTABLE forms. Reading stops at the first error, in which case
+;; the positions found so far are returned.
 #+sbcl
 (defun pathname-toplevel-form-positions
     (pathname &aux (*package* (make-package (symbol-name (gensym)) :use nil))
-		   (*readtable* (copy-readtable nil))
+		   (*readtable* (scanning-readtable))
+		   (package (find-package :cl-user))
 		   (positions (make-array 0 :adjustable t :fill-pointer t)))
   "Return a vector of the positions of Lisp file PATHNAME's toplevel forms."
-  (set-dispatch-macro-character #\# #\.
-    (lambda (stream subchar arg)
-      (declare (ignore subchar arg))
-      (read stream t nil t)
-      nil))
   (unwind-protect
       (ignore-errors
 	(with-open-file (stream pathname :external-format :utf-8)
 	  (loop :for position := (skip-to-form stream)
-		:until (eq (read stream nil stream) stream)
-		:do (vector-push-extend position positions))))
+		:for form := (read stream nil stream)
+		:until (eq form stream)
+		:do (vector-push-extend position positions)
+		:do (setq package (scan-toplevel-form form package)))))
     (delete-package *package*))
   positions)
 

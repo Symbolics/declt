@@ -185,23 +185,17 @@ See `subsystems' for more information."
 ;; cannot rely on introspection alone because UIOP leaves no trace, and a
 ;; package that only reexports symbols has no definitions to infer it from.
 ;; So we need to look at the source files.
-;; #### WARNING: forms are read with the standard readtable, except that #.
-;; is inert (its form is read but not evaluated). Symbols are read into a
-;; temporary package, so that we don't pollute the ones that we are looking
-;; at. Reading stops at the first error, in which case the packages found so
-;; far are returned.
+;; #### WARNING: forms are read with the standard readtable, unless the file
+;; contains IN-READTABLE forms. Reading stops at the first error, in which case
+;; the packages found so far are returned.
 (defun pathname-defined-packages
     (pathname &aux (*package* (make-package (symbol-name (gensym)) :use nil))
-		   (*readtable* (copy-readtable nil))
+		   (*readtable* (scanning-readtable))
+		   (package (find-package :cl-user))
 		   packages)
   "Return the list of packages defined by toplevel forms in Lisp file PATHNAME.
 Both DEFPACKAGE and DEFINE-PACKAGE forms are recognized. Packages that don't
 exist are ignored."
-  (set-dispatch-macro-character #\# #\.
-    (lambda (stream subchar arg)
-      (declare (ignore subchar arg))
-      (read stream t nil t)
-      nil))
   (unwind-protect
       (ignore-errors
 	(with-open-file (stream pathname)
@@ -213,7 +207,8 @@ exist are ignored."
 				   '("DEFPACKAGE" "DEFINE-PACKAGE")
 				   :test #'string=))
 		  :do (when-let (package (find-package (second form)))
-			(pushnew package packages)))))
+			(pushnew package packages))
+		:do (setq package (scan-toplevel-form form package)))))
     (delete-package *package*))
   packages)
 

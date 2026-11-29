@@ -53,6 +53,8 @@
     :slot-definition-readers
     :slot-definition-writers
     :find-method-combination)
+  (:import-from :named-readtables
+    :find-readtable)
   (:import-from :asdf
     :component-name
     :component-version
